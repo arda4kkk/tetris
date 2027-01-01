@@ -1,0 +1,328 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Tetris</title>
+  <style>
+    * { box-sizing: border-box; font-family: system-ui, -apple-system, sans-serif; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      display: grid;
+      place-items: center;
+      background: #0f1117;
+      color: #f3f4f6;
+    }
+    .wrap {
+      display: flex;
+      gap: 20px;
+      align-items: flex-start;
+      padding: 20px;
+      border-radius: 14px;
+      background: #171a24;
+      box-shadow: 0 20px 50px rgba(0,0,0,.45);
+    }
+    canvas {
+      background: #0b0d13;
+      border: 2px solid #2b3145;
+      border-radius: 8px;
+      display: block;
+    }
+    .panel {
+      width: 170px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+    .box {
+      background: #10131b;
+      border: 1px solid #262c3f;
+      border-radius: 8px;
+      padding: 12px;
+    }
+    .label { font-size: 12px; color: #9ca3af; text-transform: uppercase; letter-spacing: .06em; }
+    .val { font-size: 24px; font-weight: 700; margin-top: 4px; }
+    .keys { font-size: 13px; line-height: 1.7; color: #cbd5e1; }
+    button {
+      width: 100%;
+      padding: 10px 12px;
+      border: 0;
+      border-radius: 8px;
+      background: #3b82f6;
+      color: #fff;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    button:hover { background: #2563eb; }
+    .status { color: #f87171; font-weight: 700; min-height: 20px; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <canvas id="board" width="300" height="600"></canvas>
+    <div class="panel">
+      <div class="box">
+        <div class="label">Skor</div>
+        <div class="val" id="score">0</div>
+      </div>
+      <div class="box">
+        <div class="label">Satır</div>
+        <div class="val" id="lines">0</div>
+      </div>
+      <div class="box">
+        <div class="label">Sonraki</div>
+        <canvas id="next" width="120" height="90" style="border:0;background:transparent;margin-top:6px;"></canvas>
+      </div>
+      <button id="restart">Yeniden Başlat (R)</button>
+      <div class="status" id="status"></div>
+      <div class="box keys">
+        <b>Kontroller</b><br>
+        ← / → veya A / D: Kaydır<br>
+        ↑ veya W: Döndür<br>
+        ↓ veya S: Hızlandır<br>
+        Space: Sert düşüş<br>
+        P: Duraklat<br>
+        R: Sıfırla
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const COLS = 10, ROWS = 20, SIZE = 30;
+    const canvas = document.getElementById("board");
+    const ctx = canvas.getContext("2d");
+    const nextCanvas = document.getElementById("next");
+    const nextCtx = nextCanvas.getContext("2d");
+    const scoreEl = document.getElementById("score");
+    const linesEl = document.getElementById("lines");
+    const statusEl = document.getElementById("status");
+
+    const COLORS = [
+      null,
+      "#22d3ee", // I
+      "#facc15", // O
+      "#a855f7", // T
+      "#4ade80", // S
+      "#f43f5e", // Z
+      "#3b82f6", // J
+      "#fb923c"  // L
+    ];
+
+    const SHAPES = [
+      [[1,1,1,1]],
+      [[2,2],[2,2]],
+      [[0,3,0],[3,3,3]],
+      [[0,4,4],[4,4,0]],
+      [[5,5,0],[0,5,5]],
+      [[6,0,0],[6,6,6]],
+      [[0,0,7],[7,7,7]]
+    ];
+
+    let grid, current, nextPiece, score, lines, gameOver, paused, dropTimer, lastTime;
+
+    function createGrid() {
+      return Array.from({ length: ROWS }, () => Array(COLS).fill(0));
+    }
+
+    function randomPiece() {
+      const id = Math.floor(Math.random() * SHAPES.length);
+      const shape = SHAPES[id].map(r => [...r]);
+      return { shape, row: 0, col: Math.floor((COLS - shape[0].length) / 2) };
+    }
+
+    function rotate(matrix) {
+      const rLen = matrix.length, cLen = matrix[0].length;
+      return Array.from({ length: cLen }, (_, c) =>
+        Array.from({ length: rLen }, (_, r) => matrix[rLen - 1 - r][c])
+      );
+    }
+
+    function collides(shape, row, col) {
+      for (let r = 0; r < shape.length; r++) {
+        for (let c = 0; c < shape[r].length; c++) {
+          if (!shape[r][c]) continue;
+          const nr = row + r, nc = col + c;
+          if (nc < 0 || nc >= COLS || nr >= ROWS) return true;
+          if (nr >= 0 && grid[nr][nc]) return true;
+        }
+      }
+      return false;
+    }
+
+    function merge() {
+      current.shape.forEach((rowArr, r) => {
+        rowArr.forEach((val, c) => {
+          if (val && current.row + r >= 0) {
+            grid[current.row + r][current.col + c] = val;
+          }
+        });
+      });
+    }
+
+    function clearLines() {
+      let cleared = 0;
+      for (let r = ROWS - 1; r >= 0; r--) {
+        if (grid[r].every(v => v !== 0)) {
+          grid.splice(r, 1);
+          grid.unshift(Array(COLS).fill(0));
+          cleared++;
+          r++;
+        }
+      }
+      if (cleared > 0) {
+        lines += cleared;
+        score += [0, 100, 300, 500, 800][cleared] || cleared * 200;
+        scoreEl.textContent = score;
+        linesEl.textContent = lines;
+      }
+    }
+
+    function spawn() {
+      current = nextPiece || randomPiece();
+      nextPiece = randomPiece();
+      if (collides(current.shape, current.row, current.col)) {
+        gameOver = true;
+        statusEl.textContent = "OYUN BİTTİ";
+      }
+    }
+
+    function stepDown() {
+      if (gameOver || paused) return;
+      if (!collides(current.shape, current.row + 1, current.col)) {
+        current.row++;
+      } else {
+        merge();
+        clearLines();
+        spawn();
+      }
+    }
+
+    function drawCell(context, x, y, color, size, alpha = 1) {
+      context.save();
+      context.globalAlpha = alpha;
+      context.fillStyle = color;
+      context.fillRect(x * size + 1, y * size + 1, size - 2, size - 2);
+      context.restore();
+    }
+
+    function getGhostRow() {
+      let r = current.row;
+      while (!collides(current.shape, r + 1, current.col)) r++;
+      return r;
+    }
+
+    function draw() {
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+      // Hafif ızgara
+      ctx.strokeStyle = "#181d2b";
+      for (let r = 0; r < ROWS; r++) {
+        for (let c = 0; c < COLS; c++) {
+          ctx.strokeRect(c * SIZE, r * SIZE, SIZE, SIZE);
+          if (grid[r][c]) drawCell(ctx, c, r, COLORS[grid[r][c]], SIZE);
+        }
+      }
+
+      if (current && !gameOver) {
+        // Ghost parça
+        const ghostRow = getGhostRow();
+        current.shape.forEach((rowArr, r) => {
+          rowArr.forEach((val, c) => {
+            if (val) drawCell(ctx, current.col + c, ghostRow + r, COLORS[val], SIZE, 0.2);
+          });
+        });
+
+        // Aktif parça
+        current.shape.forEach((rowArr, r) => {
+          rowArr.forEach((val, c) => {
+            if (val) drawCell(ctx, current.col + c, current.row + r, COLORS[val], SIZE);
+          });
+        });
+      }
+
+      // Sonraki parça
+      nextCtx.clearRect(0, 0, nextCanvas.width, nextCanvas.height);
+      if (nextPiece) {
+        const s = 22;
+        const offsetX = Math.floor((nextCanvas.width - nextPiece.shape[0].length * s) / 2);
+        const offsetY = Math.floor((nextCanvas.height - nextPiece.shape.length * s) / 2);
+        nextPiece.shape.forEach((rowArr, r) => {
+          rowArr.forEach((val, c) => {
+            if (val) {
+              nextCtx.fillStyle = COLORS[val];
+              nextCtx.fillRect(offsetX + c * s + 1, offsetY + r * s + 1, s - 2, s - 2);
+            }
+          });
+        });
+      }
+    }
+
+    function resetGame() {
+      grid = createGrid();
+      score = 0;
+      lines = 0;
+      gameOver = false;
+      paused = false;
+      dropTimer = 0;
+      lastTime = 0;
+      scoreEl.textContent = "0";
+      linesEl.textContent = "0";
+      statusEl.textContent = "";
+      nextPiece = randomPiece();
+      spawn();
+      draw();
+    }
+
+    function loop(time = 0) {
+      const delta = time - lastTime;
+      lastTime = time;
+      const interval = Math.max(120, 650 - Math.floor(lines / 5) * 50);
+
+      if (!gameOver && !paused) {
+        dropTimer += delta;
+        if (dropTimer >= interval) {
+          dropTimer = 0;
+          stepDown();
+        }
+      }
+      draw();
+      requestAnimationFrame(loop);
+    }
+
+    document.addEventListener("keydown", (e) => {
+      const key = e.key.toLowerCase();
+      if (key === "r") { resetGame(); return; }
+      if (key === "p" && !gameOver) {
+        paused = !paused;
+        statusEl.textContent = paused ? "DURAKLATILDI" : "";
+        return;
+      }
+      if (gameOver || paused) return;
+
+      if (e.key === "ArrowLeft" || key === "a") {
+        if (!collides(current.shape, current.row, current.col - 1)) current.col--;
+      } else if (e.key === "ArrowRight" || key === "d") {
+        if (!collides(current.shape, current.row, current.col + 1)) current.col++;
+      } else if (e.key === "ArrowDown" || key === "s") {
+        stepDown();
+        dropTimer = 0;
+      } else if (e.key === "ArrowUp" || key === "w") {
+        const rot = rotate(current.shape);
+        if (!collides(rot, current.row, current.col)) current.shape = rot;
+      } else if (e.code === "Space") {
+        e.preventDefault();
+        current.row = getGhostRow();
+        stepDown();
+        dropTimer = 0;
+      }
+      draw();
+    });
+
+    document.getElementById("restart").addEventListener("click", resetGame);
+
+    resetGame();
+    requestAnimationFrame(loop);
+  </script>
+</body>
+</html>
